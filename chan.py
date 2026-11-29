@@ -241,6 +241,9 @@ async def resume_archive():
     """Resume the archive from the saved cursor after the stage pass paused it."""
     try:
         st_ = G["store"]
+        if st_.get("hand_pause", "1") == "1":
+            log().info("handouts paused: archive not resumed")
+            return
         bf = G["bf_get"]()
         log().info("archive state: %s cursor %s sent %s", bf.get("state"), bf.get("cursor"), bf.get("sent"))
         if bf.get("state") in ("pause", "error") and bf.get("cid"):   # user: start/resume the archive by itself, no button
@@ -1684,7 +1687,9 @@ def start(g):
             log().info("gemini classification for every archive file (gem_lite=0)")
     except Exception:
         log().exception("gem")
+    _hp_install()
     from telegram.ext import CommandHandler
+    G["APP"].add_handler(CommandHandler("handouts", handouts_cmd), group=-1)
     G["APP"].add_handler(CommandHandler("chanlist", chanlist), group=-1)
     G["APP"].add_handler(CommandHandler("stagereview", stagereview), group=-1)
     G["APP"].add_handler(CommandHandler("gkeys", gkeys_cmd), group=-1)
@@ -1980,3 +1985,62 @@ def _bw_install():
 
 
 _bw_install()
+
+
+# ---------------- handouts pause (saves outbound bandwidth): /handouts on|off ----------------
+def hand_paused():
+    try:
+        return G["store"].get("hand_pause", "1") == "1"
+    except Exception:
+        return False
+
+
+def _hp_install():
+    try:
+        ob = G["bf_run"]
+        on = G["watch_on_new"]
+
+        async def bf_run2(cid, resume=False):
+            if hand_paused():
+                try:
+                    bf = G["bf_get"]()
+                    if bf.get("state") == "run":
+                        bf["state"] = "pause"
+                        G["bf_put"](bf)
+                except Exception:
+                    pass
+                log().info("handouts paused: archive copy not started")
+                return
+            return await ob(cid, resume=resume)
+
+        async def on2(ev):
+            if hand_paused():
+                return
+            return await on(ev)
+        G["bf_run"] = bf_run2
+        G["watch_on_new"] = on2
+    except Exception:
+        log().exception("handouts pause install")
+
+
+async def handouts_cmd(update, ctx):
+    if not G["is_admin"](update):
+        return
+    a = (ctx.args[0].lower() if ctx.args else "")
+    st = G["store"]
+    if a in ("on", "run", "start"):
+        st.set("hand_pause", "0")
+        await update.message.reply_text("▶️ تم تشغيل نسخ الملازم من جديد.")
+        await resume_archive()
+    elif a in ("off", "stop", "pause"):
+        st.set("hand_pause", "1")
+        try:
+            bf = G["bf_get"]()
+            if bf.get("state") == "run":
+                bf["state"] = "pause"
+                G["bf_put"](bf)
+        except Exception:
+            pass
+        await update.message.reply_text("⏸ تم إيقاف نسخ الملازم مؤقتاً. لتشغيله: /handouts on")
+    else:
+        await update.message.reply_text("الملازم: " + ("⏸ متوقف" if hand_paused() else "▶️ يعمل") + "\n/handouts on لتشغيله\n/handouts off لإيقافه")
