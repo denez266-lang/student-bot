@@ -1223,6 +1223,10 @@ async def chat_msg(update, ctx):
 
 
 async def chat_api(uid, body):
+    if body.get("op") == "ann":
+        return ann_get(uid)
+    if body.get("op") == "annok":
+        return ann_seen(uid, str(body.get("id", "")))
     if body.get("op") == "nb":
         return await nb_api(uid, body)
     if body.get("op") == "xs":
@@ -1688,6 +1692,7 @@ def start(g):
     except Exception:
         log().exception("gem")
     _hp_install()
+    _ann_install()
     from telegram.ext import CommandHandler
     G["APP"].add_handler(CommandHandler("handouts", handouts_cmd), group=-1)
     G["APP"].add_handler(CommandHandler("chanlist", chanlist), group=-1)
@@ -1987,6 +1992,13 @@ def _bw_install():
 _bw_install()
 
 
+
+def _bm():
+    """The real bot module (bot.py runs as __main__); G is only a copy of its globals, so patches must go here."""
+    import sys
+    m = sys.modules.get("__main__")
+    return m if m is not None and hasattr(m, "screen") else None
+
 # ---------------- handouts pause (saves outbound bandwidth): /handouts on|off ----------------
 def hand_paused():
     try:
@@ -1997,8 +2009,9 @@ def hand_paused():
 
 def _hp_install():
     try:
-        ob = G["bf_run"]
-        on = G["watch_on_new"]
+        bm = _bm()
+        ob = bm.bf_run
+        on = bm.watch_on_new
 
         async def bf_run2(cid, resume=False):
             if hand_paused():
@@ -2017,8 +2030,11 @@ def _hp_install():
             if hand_paused():
                 return
             return await on(ev)
+        bm.bf_run = bf_run2
+        bm.watch_on_new = on2
         G["bf_run"] = bf_run2
         G["watch_on_new"] = on2
+        log().info("handouts pause installed (paused=%s)", hand_paused())
     except Exception:
         log().exception("handouts pause install")
 
@@ -2044,3 +2060,100 @@ async def handouts_cmd(update, ctx):
         await update.message.reply_text("⏸ تم إيقاف نسخ الملازم مؤقتاً. لتشغيله: /handouts on")
     else:
         await update.message.reply_text("الملازم: " + ("⏸ متوقف" if hand_paused() else "▶️ يعمل") + "\n/handouts on لتشغيله\n/handouts off لإيقافه")
+
+
+# ---------------- announcement popup for the Mini App (admin composes in the bot panel) ----------------
+def ann_get(uid):
+    try:
+        st = G["store"]
+        i = st.get("ann_id", "")
+        if not i or st.get("ann_seen:%s" % uid, "") == i:
+            return {}
+        return {"id": i, "text": st.get("ann_text", "")}
+    except Exception:
+        return {}
+
+
+def ann_seen(uid, i):
+    try:
+        st = G["store"]
+        if i and i == st.get("ann_id", ""):
+            st.set("ann_seen:%s" % uid, i)
+    except Exception:
+        pass
+    return {"ok": True}
+
+
+def _ann_install():
+    try:
+        from telegram import InlineKeyboardButton as B, InlineKeyboardMarkup as M
+        from telegram.ext import CallbackQueryHandler, MessageHandler, filters, ApplicationHandlerStop
+        bm = _bm()
+        orig = bm.screen
+
+        def screen2(name):
+            t, kb = orig(name)
+            if name == "main":
+                try:
+                    rows = [list(r) for r in kb.inline_keyboard]
+                    rows.insert(max(len(rows) - 1, 0), [B("📣 إعلان للتطبيق", callback_data="n:m")])
+                    kb = M(rows)
+                except Exception:
+                    pass
+            return t, kb
+        bm.screen = screen2
+        G["screen"] = screen2
+
+        def back():
+            return [B("🔙 رجوع", callback_data="a:main")]
+
+        async def ann_cb(update, ctx):
+            q = update.callback_query
+            if not G["is_admin"](update):
+                await q.answer("للأدمن فقط", show_alert=True)
+                return
+            await q.answer()
+            st = G["store"]
+            act = q.data.split(":", 1)[1]
+            ctx.user_data.pop("admin_wait", None)
+            ctx.user_data.pop("ann_wait", None)
+            if act == "m":
+                cur = st.get("ann_id", "")
+                t = "📣 إعلان يظهر كنافذة وسط الشاشة لكل مستخدمي التطبيق، مرة واحدة لكل مستخدم.\n\n"
+                t += ("الإعلان الحالي:\n" + st.get("ann_text", "")) if cur else "لا يوجد إعلان حالي."
+                rows = [[B("✏️ كتابة إعلان جديد", callback_data="n:new")]]
+                if cur:
+                    rows.append([B("🗑 إيقاف الإعلان الحالي", callback_data="n:clr")])
+                rows.append(back())
+                await q.edit_message_text(t[:3900], reply_markup=M(rows))
+            elif act == "new":
+                ctx.user_data["ann_wait"] = 1
+                await q.edit_message_text("✏️ اكتب نص الإعلان وأرسله (حتى 700 حرف).\nلإضافة رابط بوت الإبلاغ عن الأعطال اكتب معرفه مثل @TalibSupportBot وسيظهر قابلاً للضغط.", reply_markup=M([[B("❌ إلغاء", callback_data="n:m")]]))
+            elif act == "go":
+                d = ctx.user_data.pop("ann_draft", "")
+                if not d:
+                    await q.edit_message_text("لا يوجد نص. ابدأ من جديد.", reply_markup=M([back()]))
+                    return
+                st.set("ann_text", d)
+                st.set("ann_id", str(int(time.time())))
+                await q.edit_message_text("✅ تم إرسال الإعلان. سيظهر لكل مستخدم مرة واحدة عند فتح التطبيق.", reply_markup=M([back()]))
+            elif act == "clr":
+                st.set("ann_id", "")
+                await q.edit_message_text("🗑 تم إيقاف الإعلان.", reply_markup=M([back()]))
+
+        async def ann_in(update, ctx):
+            if not ctx.user_data.get("ann_wait") or not G["is_admin"](update):
+                return
+            m = update.message
+            t = (m.text or "").strip()[:700]
+            ctx.user_data.pop("ann_wait", None)
+            if t:
+                ctx.user_data["ann_draft"] = t
+                await m.reply_text("معاينة الإعلان:\n\n" + t + "\n\nهل ترسله لكل المستخدمين؟",
+                                   reply_markup=M([[B("📣 إرسال الإعلان", callback_data="n:go")], [B("❌ إلغاء", callback_data="n:m")]]))
+            raise ApplicationHandlerStop
+
+        G["APP"].add_handler(CallbackQueryHandler(ann_cb, pattern=r"^n:"), group=-1)
+        G["APP"].add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND, ann_in), group=-3)
+    except Exception:
+        log().exception("announce install")
