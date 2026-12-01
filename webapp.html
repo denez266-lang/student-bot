@@ -51,6 +51,10 @@ h2{font-size:17px;font-weight:800;margin:18px 2px 10px}
 .nav button.on{color:#ff6b6b}.nav button.on span{filter:none;opacity:1}
 .toast{position:fixed;top:14px;left:50%;transform:translateX(-50%);background:#222;color:#fff;padding:10px 16px;border-radius:14px;font-size:14px;opacity:0;transition:.25s;pointer-events:none;z-index:9}
 .toast.on{opacity:1}
+.annov{position:fixed;inset:0;z-index:99;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:22px}
+.annbox{background:var(--sec);color:var(--tx);border-radius:24px;padding:20px 18px 16px;max-width:420px;width:100%;box-shadow:0 8px 0 var(--shadow);max-height:80vh;overflow:auto;text-align:right}
+.annbox h3{margin:0 0 10px;font-size:19px}.annbox .tx{white-space:pre-wrap;line-height:1.7;font-size:15px;word-break:break-word}.annbox .tx a{color:#e8590c;font-weight:800;text-decoration:underline}
+.annbox button.ok{margin-top:16px;width:100%;border:0;border-radius:16px;padding:13px;background:#12b886;color:#fff;font-family:inherit;font-weight:800;font-size:16px;box-shadow:0 4px 0 var(--shadow);cursor:pointer}
 </style>
 </head>
 <body>
@@ -325,7 +329,19 @@ function loadTools(){
     $("view").innerHTML = '<div class="empty">❌ '+esc(e.message)+'<br><br><button class="btn" onclick="loadTools()">🔄 إعادة المحاولة</button></div>';
   });
 }
-render(); loadTools();
+
+function annHtml(t){return esc(t).replace(/(https?:\/\/[^\s<'\\]+)|@([A-Za-z0-9_]{4,32})/g,(m,u,n)=>u?`<a href="#" onclick="tgl('${u}');return false">${u}</a>`:`<a href="#" onclick="tgl('https://t.me/${n}');return false">@${n}</a>`)}
+async function annCheck(){
+  try{
+    const j=await api("aichat",{op:"ann"});
+    if(!j||!j.id||localStorage.getItem("ann_seen")===j.id)return;
+    const o=document.createElement("div");o.className="annov";
+    o.innerHTML='<div class="annbox"><h3>📣 إعلان</h3><div class="tx">'+annHtml(j.text||"")+'</div><button class="ok">موافق</button></div>';
+    o.querySelector(".ok").onclick=async()=>{o.remove();try{localStorage.setItem("ann_seen",j.id)}catch(e){}try{await api("aichat",{op:"annok",id:j.id})}catch(e){}};
+    document.body.appendChild(o);
+  }catch(e){}
+}
+render(); loadTools(); annCheck();
 </script>
 </body>
 </html>
