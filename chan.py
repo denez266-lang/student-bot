@@ -2157,3 +2157,12 @@ def _ann_install():
         G["APP"].add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND, ann_in), group=-3)
     except Exception:
         log().exception("announce install")
+
+
+def _quiet_logs():
+    import logging as _lg
+    for _n in ("tornado.access", "httpx", "httpcore"):
+        _lg.getLogger(_n).setLevel(_lg.CRITICAL)
+
+
+_quiet_logs()
